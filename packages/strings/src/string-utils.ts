@@ -1,7 +1,5 @@
 export function splitName(fullname: string) {
-    const lastName = fullname.split(" ")[0];
-    const firstName = fullname.split(" ")[1];
-    const middleName = fullname.split(" ")[2];
+    const [lastName = "", firstName = "", middleName] = fullname.trim().split(/\s+/);
 
     return { firstName, middleName, lastName };
 }
@@ -9,7 +7,10 @@ export function splitName(fullname: string) {
 export function initials(fullname: string) {
     const { lastName, firstName, middleName } = splitName(fullname);
 
-    return `${lastName} ${firstName[0]}. ${middleName[0]}.`;
+    return [lastName, firstName, middleName]
+        .filter((part): part is string => Boolean(part))
+        .map((part, index) => (index === 0 ? part : `${part[0]}.`))
+        .join(" ");
 }
 
 export function firstBetween(text: string, startSplit: string, endSplit: string): string | null {

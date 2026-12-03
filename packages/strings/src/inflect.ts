@@ -3,16 +3,20 @@ import * as shevchenko from "shevchenko";
 const SEP = " ";
 
 function parseAnthroponym(fullname: string) {
-    const parts = fullname.split(" ");
+    const [familyName = "", givenName = "", patronymicName] = fullname.trim().split(/\s+/);
     return {
-        familyName: parts[0],
-        givenName: parts[1],
-        patronymicName: parts[2],
+        familyName,
+        givenName,
+        patronymicName,
     };
 }
 
-function formatAnthroponym(res: { familyName: string; givenName: string; patronymicName: string }) {
-    return res.familyName + SEP + res.givenName + SEP + res.patronymicName;
+function formatAnthroponym(res: {
+    familyName: string;
+    givenName: string;
+    patronymicName?: string;
+}) {
+    return [res.familyName, res.givenName, res.patronymicName].filter(Boolean).join(SEP);
 }
 
 async function inflect(fullname: string, method: typeof shevchenko.inGenitive) {
