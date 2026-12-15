@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1.7
+#
+# Agent ("nanobot") image.
+#
+# Build context is the repository root (the agent lives in the internal
+# submodule at internal/apps/agent):
+#
+#   docker build -f Dockerfile.agent -t ghcr.io/pashabudzin/potuzhny-agent:dev .
+#
+# The image contains only code + declarative config. Runtime state, rendered
+# config, workspace seed copies and OAuth tokens all live under /data and are
+# expected to be backed by a volume. Secrets are injected at runtime (env).
+
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS builder
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app/agent
+
+# Install third-party dependencies first for better layer caching.
+COPY internal/apps/agent/pyproject.toml internal/apps/agent/uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-install-project --no-dev
+
+# Install the local agent package (editable layout is required by
+# src/agent/launcher.py, which resolves scripts/nanobot relative to itself).
+COPY internal/apps/agent/ ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev
+
+
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    HOME=/data \
+    NANOBOT_HOME=/data/nanobot \
+    NANOBOT_WORKSPACE=/data/nanobot/workspace
+
+RUN groupadd --gid 1000 agent \
+    && useradd --uid 1000 --gid 1000 --home-dir /data --shell /bin/bash agent \
+    && mkdir -p /data/work \
+        /data/nanobot/workspace \
+        /data/nanobot/mcp/google-workspace \
+    && chown -R agent:agent /data
+
+WORKDIR /app/agent
+COPY --from=builder --chown=agent:agent /app/agent /app/agent
+
+# Workspace skill symlinks under config/workspace/skills resolve against the
+# sibling signcli directory; ship the tracked skill docs so `cp -L` succeeds.
+COPY --chown=agent:agent internal/apps/signcli/.skills /app/signcli/.skills
+
+USER agent
+WORKDIR /data/work
+
+# The launcher renders config into $NANOBOT_HOME, seeds the workspace and
+# execs nanobot, so it is both the entrypoint and the `agent` console script.
+# Default to the headless gateway (Telegram long polling); override the
+# command for `status`, `webui`, `agent`, `sync-workspace`, etc., e.g.:
+#   docker run --rm -v agent-data:/data ... <image> status
+ENTRYPOINT ["/app/agent/scripts/nanobot"]
+CMD ["gateway"]

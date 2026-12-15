@@ -1,0 +1,105 @@
+name: Agent image
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: agent-image-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+        outputs:
+            image: ${{ steps.image.outputs.image }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  # The agent lives in the private internal submodule; fetch it
+                  # explicitly below so the token is only configured for submodules.
+                  submodules: false
+
+            - name: Check out internal submodule
+              env:
+                  INTERNAL_SUBMODULE_TOKEN: ${{ secrets.INTERNAL_SUBMODULE_TOKEN }}
+              run: |
+                  if [ -n "$INTERNAL_SUBMODULE_TOKEN" ]; then
+                    git config --global url."https://x-access-token:${INTERNAL_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+                  fi
+                  git submodule sync --recursive
+                  git submodule update --init --recursive
+
+            - name: Resolve image name
+              id: image
+              run: |
+                  owner=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+                  echo "image=ghcr.io/${owner}/potuzhny-agent" >> "$GITHUB_OUTPUT"
+
+            - uses: docker/setup-buildx-action@v3
+
+            - uses: docker/login-action@v3
+              if: github.event_name != 'pull_request'
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: Dockerfile.agent
+                  push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+                  tags: |
+                      ${{ steps.image.outputs.image }}:sha-${{ github.sha }}
+                      ${{ steps.image.outputs.image }}:latest
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+
+    deploy:
+        needs: build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Deploy agent to VPS
+              env:
+                  DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+                  DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+                  DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+                  DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/potuzhny' }}
+                  IMAGE: ${{ needs.build.outputs.image }}
+                  TAG: sha-${{ github.sha }}
+              run: |
+                  if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+                    echo "Deploy secrets not configured; skipping deploy."
+                    exit 0
+                  fi
+
+                  install -m 700 -d ~/.ssh
+                  printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+                  chmod 600 ~/.ssh/deploy_key
+                  ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+                  scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
+                    compose.agent.yml "$DEPLOY_USER@$DEPLOY_HOST:/tmp/potuzhny-compose.yml"
+
+                  ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
+                    "$DEPLOY_USER@$DEPLOY_HOST" \
+                    "set -eu
+                     mkdir -p '$DEPLOY_PATH'
+                     mv /tmp/potuzhny-compose.yml '$DEPLOY_PATH/compose.agent.yml'
+                     cd '$DEPLOY_PATH'
+                     export AGENT_IMAGE='$IMAGE' AGENT_IMAGE_TAG='$TAG'
+                     docker compose -f compose.agent.yml pull agent
+                     docker compose -f compose.agent.yml up -d --remove-orphans agent
+                     docker image prune -f"
