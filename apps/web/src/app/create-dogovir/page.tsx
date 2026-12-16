@@ -17,6 +17,8 @@ import { generateDocx } from "@/lib/docsUtils";
 import saveAs from "file-saver";
 import { formatNumber } from "@potuzhny-advokat/strings";
 
+const DOGOVIR_COST = "6500";
+
 const metaOptions = [
     "про розірвання шлюбу",
     "про стягнення аліментів",
@@ -24,7 +26,7 @@ const metaOptions = [
 ] as const;
 
 export default function CreateDogovirRoute() {
-    const [ціна, setЦіна] = React.useState("6000");
+    const [ціна, setЦіна] = React.useState(DOGOVIR_COST);
     const [мета, setМета] = React.useState("");
 
     const ціна_розшифровка = ціна ? formatNumber(Number(ціна)) : "";
